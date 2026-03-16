@@ -3,13 +3,13 @@
 import { generateId } from "ai";
 import { startTransition, useState } from "react";
 
-import type { ChatMessage, TodoDraft } from "@/lib/agent/types";
+import type { AgentStep, ChatMessage, TodoDraft } from "@/lib/agent/types";
 
 const INITIAL_MESSAGES: ChatMessage[] = [
   {
     id: generateId(),
     role: "assistant",
-    text: "这个 starter 会先让你看清 agent loop：用户输入、工具调用、草案生成、人工确认、最终执行。",
+    text: "这个 starter 会让你直接看到 agent loop：用户输入、模型决策、工具调用、草案生成、人工确认和最终执行。",
   },
 ];
 
@@ -17,6 +17,9 @@ const SUGGESTIONS = [
   "解释一下为什么单 agent 更适合入门？",
   "帮我创建一个本周完成 agent demo 的任务草案。",
   "trace 和 eval 在入门阶段各自解决什么问题？",
+  "请用 lookupGlossary 解释 agent 和 loop。",
+  "请演示 createTodoDraft 工具，为学习 agent 制定一周计划。",
+  "请演示 searchDocs 工具，看看本地笔记里有哪些关于 tool calling 的内容。",
 ];
 
 export function AgentStarter() {
@@ -99,6 +102,22 @@ export function AgentStarter() {
         id: generateId(),
         role: "assistant",
         text: `任务已创建：${payload.createdTask.title}。这一步刻意放在确认之后，避免 agent 直接越权执行。`,
+        steps: [
+          {
+            id: generateId(),
+            kind: "plan",
+            title: "接收人工确认",
+            detail: "用户明确点击确认，因此执行层现在被允许继续。",
+            turn: 1,
+          },
+          {
+            id: generateId(),
+            kind: "final",
+            title: "执行已批准动作",
+            detail: `通过审批接口创建“${payload.createdTask.title}”。`,
+            turn: 2,
+          },
+        ],
       };
 
       startTransition(() => {
@@ -119,10 +138,10 @@ export function AgentStarter() {
       <div className="mx-auto grid max-w-7xl gap-6 lg:grid-cols-[0.92fr_1.08fr]">
         <section className="card-surface rounded-[2rem] p-6 sm:p-8">
           <p className="mb-3 text-xs uppercase tracking-[0.32em] text-[var(--accent-strong)]">
-            Learn By Running
+            边跑边学
           </p>
           <h1 className="display-face max-w-xl text-4xl leading-tight sm:text-6xl">
-            A minimal agent starter that keeps the loop visible.
+            一个把 loop 过程直接摊开给你看的最小 agent starter
           </h1>
           <p className="mt-5 max-w-xl text-base leading-7 text-[var(--muted)]">
             先跑通单 agent、两个工具和确认流，再去碰记忆、多 agent 和浏览器自动化。
@@ -131,30 +150,31 @@ export function AgentStarter() {
 
           <div className="mt-8 grid gap-3 sm:grid-cols-3">
             <InfoCard
-              eyebrow="UI"
+              eyebrow="界面层"
               title="Next.js"
-              body="只做应用壳、页面和 API route，不把框架神化。"
+              body="只负责应用壳、页面和 API route，不把框架神化。"
             />
             <InfoCard
-              eyebrow="Messages"
+              eyebrow="消息层"
               title="AI SDK"
-              body="先在 starter 里承担消息标识和交互层角色，后续再接入流式协议。"
+              body="目前主要承担消息标识和交互层角色，后续可以继续接流式输出。"
             />
             <InfoCard
-              eyebrow="Reasoning"
+              eyebrow="推理层"
               title="Agents SDK"
-              body="真正的 agent loop、tools 和 structured output 在这里。"
+              body="真正的 agent loop、tools 和 structured output 都围绕这里组织。"
             />
           </div>
 
           <div className="mt-8 rounded-[1.5rem] border border-[var(--border)] bg-[var(--panel-strong)] p-5">
             <p className="text-xs uppercase tracking-[0.28em] text-[var(--accent-strong)]">
-              What To Inspect
+              观察重点
             </p>
             <ul className="mt-4 space-y-3 text-sm leading-6 text-[var(--muted)]">
               <li>1. 输入发给 `/api/agent/chat` 后，服务端如何决定 mock 还是真实 agent。</li>
-              <li>2. 为什么 `createTodoDraft` 只生成草案，而不是直接写数据库。</li>
-              <li>3. 确认按钮触发 `/api/agent/approve` 后，职责边界为什么更清楚。</li>
+              <li>2. 为什么工具调用结果要先回到模型，而不是直接展示给用户。</li>
+              <li>3. 为什么 `createTodoDraft` 只生成草案，而不是直接写数据库。</li>
+              <li>4. 确认按钮触发 `/api/agent/approve` 后，职责边界为什么更清楚。</li>
             </ul>
           </div>
         </section>
@@ -163,14 +183,14 @@ export function AgentStarter() {
           <div className="flex items-center justify-between border-b border-[var(--border)] px-2 pb-4">
             <div>
               <p className="text-xs uppercase tracking-[0.28em] text-[var(--accent-strong)]">
-                Agent Console
+                Agent 控制台
               </p>
               <p className="mt-1 text-sm text-[var(--muted)]">
-                没有 API key 也能先跑通流程；有 key 后自动切换真实 agent。
+                没有 API key 也能先跑通流程；有 key 后会自动切换到真实 runner。
               </p>
             </div>
             <span className="rounded-full border border-[var(--border)] bg-[var(--accent-soft)] px-3 py-1 text-xs text-[var(--accent-strong)]">
-              Single Agent First
+              先学单 Agent
             </span>
           </div>
 
@@ -185,7 +205,7 @@ export function AgentStarter() {
                 }`}
               >
                 <p className="mb-2 text-xs uppercase tracking-[0.26em] text-[var(--muted)]">
-                  {message.role === "assistant" ? "Agent" : "You"}
+                  {message.role === "assistant" ? "Agent" : "用户"}
                 </p>
                 <p className="text-sm leading-7 text-[var(--ink)]">{message.text}</p>
 
@@ -208,6 +228,10 @@ export function AgentStarter() {
                     disabled={isSending}
                     onApprove={approveDraft}
                   />
+                ) : null}
+
+                {message.steps && message.steps.length > 0 ? (
+                  <LoopTrace steps={message.steps} />
                 ) : null}
               </article>
             ))}
@@ -251,14 +275,14 @@ export function AgentStarter() {
               />
               <div className="mt-3 flex items-center justify-between">
                 <p className="text-xs tracking-[0.14em] text-[var(--muted)]">
-                  {isSending ? "Working..." : "Ask, inspect, then confirm."}
+                  {isSending ? "处理中..." : "先提问，再观察 loop，最后再决定是否确认执行。"}
                 </p>
                 <button
                   type="submit"
                   disabled={isSending || !input.trim()}
                   className="rounded-full bg-[var(--accent-strong)] px-5 py-2 text-sm text-white transition hover:bg-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  Send
+                  发送
                 </button>
               </div>
             </form>
@@ -304,11 +328,11 @@ function DraftCard({
 }) {
   return (
     <div className="mt-4 rounded-[1.3rem] border border-[var(--border)] bg-white/70 p-4">
-      <p className="text-xs uppercase tracking-[0.26em] text-[var(--success)]">Pending Approval</p>
+      <p className="text-xs uppercase tracking-[0.26em] text-[var(--success)]">待确认草案</p>
       <h3 className="display-face mt-2 text-2xl">{draft.title}</h3>
       <div className="mt-3 grid gap-2 text-sm leading-6 text-[var(--muted)] sm:grid-cols-2">
-        <p>Owner: {draft.owner}</p>
-        <p>Due: {draft.dueDate}</p>
+        <p>负责人：{draft.owner}</p>
+        <p>截止时间：{draft.dueDate}</p>
       </div>
       <p className="mt-3 text-sm leading-6 text-[var(--ink)]">{draft.rationale}</p>
       <button
@@ -317,8 +341,59 @@ function DraftCard({
         onClick={() => void onApprove(draft)}
         className="mt-4 rounded-full border border-[var(--success)] bg-[var(--success)] px-4 py-2 text-sm text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        Confirm And Execute
+        确认并执行
       </button>
     </div>
+  );
+}
+
+function LoopTrace({ steps }: { steps: AgentStep[] }) {
+  return (
+    <section className="mt-5 rounded-[1.35rem] border border-[var(--border)] bg-[rgba(255,255,255,0.72)] p-4">
+      <div className="flex items-center justify-between">
+        <p className="text-xs uppercase tracking-[0.26em] text-[var(--accent-strong)]">
+          Agent Loop
+        </p>
+        <p className="text-xs text-[var(--muted)]">{steps.length} 步</p>
+      </div>
+      <div className="mt-4 space-y-3">
+        {steps.map((step, index) => (
+          <div key={step.id} className="grid grid-cols-[auto_1fr] gap-3">
+            <div className="flex flex-col items-center">
+              <div
+                className={`flex h-8 w-8 items-center justify-center rounded-full border text-[11px] uppercase ${
+                  step.kind === "tool-call"
+                    ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-strong)]"
+                    : step.kind === "tool-result"
+                      ? "border-[#205f4a33] bg-[#205f4a14] text-[var(--success)]"
+                      : step.kind === "final"
+                        ? "border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)]"
+                        : "border-[var(--border)] bg-[var(--panel-strong)] text-[var(--muted)]"
+                }`}
+              >
+                {index + 1}
+              </div>
+              {index < steps.length - 1 ? (
+                <div className="mt-2 h-full min-h-6 w-px bg-[var(--border)]" />
+              ) : null}
+            </div>
+            <div className="rounded-[1rem] border border-[var(--border)] bg-[var(--panel-strong)] p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium text-[var(--ink)]">{step.title}</span>
+                <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[10px] uppercase tracking-[0.18em] text-[var(--muted)]">
+                  第 {step.turn} 轮
+                </span>
+                {step.toolName ? (
+                  <span className="rounded-full border border-[var(--border)] bg-white/70 px-2 py-0.5 text-[10px] uppercase tracking-[0.18em] text-[var(--muted)]">
+                    {step.toolName}
+                  </span>
+                ) : null}
+              </div>
+              <p className="mt-2 text-sm leading-6 text-[var(--muted)]">{step.detail}</p>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }

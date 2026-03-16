@@ -2,8 +2,8 @@ import { generateId } from "ai";
 import OpenAI from "openai";
 import { z } from "zod";
 
-import { DOCS } from "@/lib/agent/demo-data";
-import type { AgentReply, ChatMessage, TodoDraft } from "@/lib/agent/types";
+import { DOCS, GLOSSARY } from "@/lib/agent/demo-data";
+import type { AgentReply, AgentStep, ChatMessage, TodoDraft } from "@/lib/agent/types";
 
 const draftSchema = z.object({
   title: z.string(),
@@ -22,6 +22,9 @@ const outputSchema = z.object({
 const toolArgsSchema = {
   searchDocs: z.object({
     query: z.string(),
+  }),
+  lookupGlossary: z.object({
+    term: z.string(),
   }),
   createTodoDraft: z.object({
     title: z.string(),
@@ -65,10 +68,24 @@ function createTodoDraft(input: z.infer<(typeof toolArgsSchema)["createTodoDraft
   };
 }
 
+function lookupGlossary(term: string) {
+  const normalized = term.toLowerCase();
+  const match = Object.entries(GLOSSARY).find(([key]) => normalized.includes(key));
+  return {
+    term,
+    explanation: match ? match[1] : "本地术语表中没有精确匹配项，可以继续使用其他工具回答。",
+  };
+}
+
 async function runTool(name: string, rawArgs: string) {
   if (name === "searchDocs") {
     const args = toolArgsSchema.searchDocs.parse(JSON.parse(rawArgs));
     return searchDocs(args.query);
+  }
+
+  if (name === "lookupGlossary") {
+    const args = toolArgsSchema.lookupGlossary.parse(JSON.parse(rawArgs));
+    return lookupGlossary(args.term);
   }
 
   if (name === "createTodoDraft") {
@@ -86,14 +103,29 @@ function parseStructuredContent(content: string) {
   return outputSchema.parse(JSON.parse(candidate));
 }
 
+function summarizeToolResult(result: unknown) {
+  const serialized = JSON.stringify(result);
+  return serialized.length > 180 ? `${serialized.slice(0, 177)}...` : serialized;
+}
+
 export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentReply> {
   const client = createClient();
+  const steps: AgentStep[] = [
+    {
+      id: generateId(),
+      kind: "plan",
+      title: "组装 agent 对话上下文",
+      detail: "把系统提示和当前可见的聊天历史合并，形成第一轮模型输入。",
+      turn: 1,
+    },
+  ];
   const conversation: OpenAI.Chat.ChatCompletionMessageParam[] = [
     {
       role: "system",
       content: [
         "You are teaching the user how an agent works.",
         "Use tools when they help.",
+        "Use lookupGlossary when the user asks about short learning terms such as agent, loop, tool, or approval.",
         "Return valid JSON only in the final answer.",
         "The final JSON must use exactly these keys: reply, sourceIds, suggestedDraft.",
         "sourceIds must be an array of document ids.",
@@ -106,6 +138,13 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
   ];
 
   for (let turn = 0; turn < 5; turn += 1) {
+    steps.push({
+      id: generateId(),
+      kind: "plan",
+      title: `执行模型第 ${turn + 1} 轮`,
+      detail: "让模型决定：直接回答，还是调用某个已注册工具。",
+      turn: turn + 1,
+    });
     const response = await client.chat.completions.create({
       model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
       messages: conversation,
@@ -121,6 +160,20 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
                 query: { type: "string" },
               },
               required: ["query"],
+            },
+          },
+        },
+        {
+          type: "function",
+          function: {
+            name: "lookupGlossary",
+            description: "Look up a short learning term in the local glossary.",
+            parameters: {
+              type: "object",
+              properties: {
+                term: { type: "string" },
+              },
+              required: ["term"],
             },
           },
         },
@@ -162,7 +215,24 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
           throw new Error(`Unsupported tool call type: ${call.type}`);
         }
 
+        steps.push({
+          id: generateId(),
+          kind: "tool-call",
+          title: `调用 ${call.function.name}`,
+          detail: `参数：${call.function.arguments}`,
+          turn: turn + 1,
+          toolName: call.function.name,
+        });
+
         const result = await runTool(call.function.name, call.function.arguments);
+        steps.push({
+          id: generateId(),
+          kind: "tool-result",
+          title: `${call.function.name} 返回结果`,
+          detail: summarizeToolResult(result),
+          turn: turn + 1,
+          toolName: call.function.name,
+        });
         conversation.push({
           role: "tool",
           tool_call_id: call.id,
@@ -179,6 +249,15 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
 
     const parsed = parseStructuredContent(message.content);
     const sources = DOCS.filter((doc) => parsed.sourceIds.includes(doc.id));
+    steps.push({
+      id: generateId(),
+      kind: "final",
+      title: "返回最终回答",
+      detail: parsed.suggestedDraft
+        ? "返回解释文本和一个仍需人工确认的草案。"
+        : "当前不需要确认闸门，直接返回结果。",
+      turn: turn + 1,
+    });
 
     return {
       mode: "openai",
@@ -188,6 +267,7 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
         text: parsed.reply,
         draft: parsed.suggestedDraft,
         sources,
+        steps,
       },
     };
   }
