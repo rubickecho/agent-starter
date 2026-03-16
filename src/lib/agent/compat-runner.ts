@@ -1,0 +1,196 @@
+import { generateId } from "ai";
+import OpenAI from "openai";
+import { z } from "zod";
+
+import { DOCS } from "@/lib/agent/demo-data";
+import type { AgentReply, ChatMessage, TodoDraft } from "@/lib/agent/types";
+
+const draftSchema = z.object({
+  title: z.string(),
+  owner: z.string(),
+  dueDate: z.string(),
+  rationale: z.string(),
+  requiresConfirmation: z.literal(true),
+});
+
+const outputSchema = z.object({
+  reply: z.string(),
+  sourceIds: z.array(z.string()).default([]),
+  suggestedDraft: draftSchema.nullable(),
+});
+
+const toolArgsSchema = {
+  searchDocs: z.object({
+    query: z.string(),
+  }),
+  createTodoDraft: z.object({
+    title: z.string(),
+    owner: z.string().default("You"),
+    dueDate: z.string().default("This week"),
+    rationale: z.string(),
+  }),
+};
+
+function createClient() {
+  return new OpenAI({
+    apiKey: process.env.OPENAI_API_KEY,
+    baseURL: process.env.OPENAI_BASE_URL,
+  });
+}
+
+function toChatMessages(messages: ChatMessage[]): OpenAI.Chat.ChatCompletionMessageParam[] {
+  return messages.map((message) => ({
+    role: message.role,
+    content: message.text,
+  }));
+}
+
+function searchDocs(query: string) {
+  const normalized = query.toLowerCase();
+  return DOCS.filter((doc) => {
+    return (
+      normalized.includes(doc.title.toLowerCase()) ||
+      normalized.includes(doc.id.replace("-", " ")) ||
+      (normalized.includes("tool") && doc.id === "tool-calling") ||
+      (normalized.includes("confirm") && doc.id === "approval-step") ||
+      (normalized.includes("trace") && doc.id === "eval-first")
+    );
+  }).slice(0, 2);
+}
+
+function createTodoDraft(input: z.infer<(typeof toolArgsSchema)["createTodoDraft"]>): TodoDraft {
+  return {
+    ...input,
+    requiresConfirmation: true,
+  };
+}
+
+async function runTool(name: string, rawArgs: string) {
+  if (name === "searchDocs") {
+    const args = toolArgsSchema.searchDocs.parse(JSON.parse(rawArgs));
+    return searchDocs(args.query);
+  }
+
+  if (name === "createTodoDraft") {
+    const args = toolArgsSchema.createTodoDraft.parse(JSON.parse(rawArgs));
+    return createTodoDraft(args);
+  }
+
+  throw new Error(`Unknown tool: ${name}`);
+}
+
+function parseStructuredContent(content: string) {
+  const trimmed = content.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]+?)\s*```/i)?.[1];
+  const candidate = fenced ?? trimmed;
+  return outputSchema.parse(JSON.parse(candidate));
+}
+
+export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentReply> {
+  const client = createClient();
+  const conversation: OpenAI.Chat.ChatCompletionMessageParam[] = [
+    {
+      role: "system",
+      content: [
+        "You are teaching the user how an agent works.",
+        "Use tools when they help.",
+        "Return valid JSON only in the final answer.",
+        "The final JSON must use exactly these keys: reply, sourceIds, suggestedDraft.",
+        "sourceIds must be an array of document ids.",
+        "suggestedDraft must be null when no follow-up draft is needed.",
+        "If a draft exists, it must contain title, owner, dueDate, rationale, requiresConfirmation.",
+        "Do not return markdown.",
+      ].join(" "),
+    },
+    ...toChatMessages(messages),
+  ];
+
+  for (let turn = 0; turn < 5; turn += 1) {
+    const response = await client.chat.completions.create({
+      model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
+      messages: conversation,
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "searchDocs",
+            description: "Search the local learning notes and return relevant snippets.",
+            parameters: {
+              type: "object",
+              properties: {
+                query: { type: "string" },
+              },
+              required: ["query"],
+            },
+          },
+        },
+        {
+          type: "function",
+          function: {
+            name: "createTodoDraft",
+            description: "Create a task draft but do not execute it.",
+            parameters: {
+              type: "object",
+              properties: {
+                title: { type: "string" },
+                owner: { type: "string" },
+                dueDate: { type: "string" },
+                rationale: { type: "string" },
+              },
+              required: ["title", "owner", "dueDate", "rationale"],
+            },
+          },
+        },
+      ],
+    });
+
+    const message = response.choices[0]?.message;
+
+    if (!message) {
+      throw new Error("No assistant message returned from compatible model.");
+    }
+
+    if (message.tool_calls?.length) {
+      conversation.push({
+        role: "assistant",
+        content: message.content ?? "",
+        tool_calls: message.tool_calls,
+      });
+
+      for (const call of message.tool_calls) {
+        if (call.type !== "function") {
+          throw new Error(`Unsupported tool call type: ${call.type}`);
+        }
+
+        const result = await runTool(call.function.name, call.function.arguments);
+        conversation.push({
+          role: "tool",
+          tool_call_id: call.id,
+          content: JSON.stringify(result),
+        });
+      }
+
+      continue;
+    }
+
+    if (!message.content) {
+      throw new Error("Compatible model returned an empty final message.");
+    }
+
+    const parsed = parseStructuredContent(message.content);
+    const sources = DOCS.filter((doc) => parsed.sourceIds.includes(doc.id));
+
+    return {
+      mode: "openai",
+      message: {
+        id: generateId(),
+        role: "assistant",
+        text: parsed.reply,
+        draft: parsed.suggestedDraft,
+        sources,
+      },
+    };
+  }
+
+  throw new Error("Compatible agent exceeded the maximum tool loop turns.");
+}
