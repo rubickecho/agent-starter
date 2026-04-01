@@ -3,6 +3,7 @@ import OpenAI from "openai";
 import { z } from "zod";
 
 import { DOCS, GLOSSARY } from "@/lib/agent/demo-data";
+import { LEARNING_TOOLS } from "@/lib/agent/tool-registry";
 import type { AgentReply, AgentStep, ChatMessage, TodoDraft } from "@/lib/agent/types";
 
 const draftSchema = z.object({
@@ -110,6 +111,18 @@ function summarizeToolResult(result: unknown) {
 
 export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentReply> {
   const client = createClient();
+  const systemPrompt = [
+    "You are teaching the user how an agent works.",
+    "Use tools when they help.",
+    "Use lookupGlossary when the user asks about short learning terms such as agent, loop, tool, or approval.",
+    "Return valid JSON only in the final answer.",
+    "The final JSON must use exactly these keys: reply, sourceIds, suggestedDraft.",
+    "sourceIds must be an array of document ids.",
+    "suggestedDraft must be null when no follow-up draft is needed.",
+    "If a draft exists, it must contain title, owner, dueDate, rationale, requiresConfirmation.",
+    "Do not return markdown.",
+  ].join(" ");
+  const toolCalls: { turn: number; toolName: string; arguments: string }[] = [];
   const steps: AgentStep[] = [
     {
       id: generateId(),
@@ -117,22 +130,13 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
       title: "组装 agent 对话上下文",
       detail: "把系统提示和当前可见的聊天历史合并，形成第一轮模型输入。",
       turn: 1,
+      reason: "模型必须先知道系统角色、已有对话和可用工具，才能决定下一步。",
     },
   ];
   const conversation: OpenAI.Chat.ChatCompletionMessageParam[] = [
     {
       role: "system",
-      content: [
-        "You are teaching the user how an agent works.",
-        "Use tools when they help.",
-        "Use lookupGlossary when the user asks about short learning terms such as agent, loop, tool, or approval.",
-        "Return valid JSON only in the final answer.",
-        "The final JSON must use exactly these keys: reply, sourceIds, suggestedDraft.",
-        "sourceIds must be an array of document ids.",
-        "suggestedDraft must be null when no follow-up draft is needed.",
-        "If a draft exists, it must contain title, owner, dueDate, rationale, requiresConfirmation.",
-        "Do not return markdown.",
-      ].join(" "),
+      content: systemPrompt,
     },
     ...toChatMessages(messages),
   ];
@@ -144,57 +148,19 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
       title: `执行模型第 ${turn + 1} 轮`,
       detail: "让模型决定：直接回答，还是调用某个已注册工具。",
       turn: turn + 1,
+      reason: "每一轮的目标都是先判断当前信息是否足够；不够就调用工具，足够就结束。",
     });
     const response = await client.chat.completions.create({
       model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
       messages: conversation,
-      tools: [
-        {
-          type: "function",
-          function: {
-            name: "searchDocs",
-            description: "Search the local learning notes and return relevant snippets.",
-            parameters: {
-              type: "object",
-              properties: {
-                query: { type: "string" },
-              },
-              required: ["query"],
-            },
-          },
+      tools: LEARNING_TOOLS.map((tool) => ({
+        type: "function" as const,
+        function: {
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters,
         },
-        {
-          type: "function",
-          function: {
-            name: "lookupGlossary",
-            description: "Look up a short learning term in the local glossary.",
-            parameters: {
-              type: "object",
-              properties: {
-                term: { type: "string" },
-              },
-              required: ["term"],
-            },
-          },
-        },
-        {
-          type: "function",
-          function: {
-            name: "createTodoDraft",
-            description: "Create a task draft but do not execute it.",
-            parameters: {
-              type: "object",
-              properties: {
-                title: { type: "string" },
-                owner: { type: "string" },
-                dueDate: { type: "string" },
-                rationale: { type: "string" },
-              },
-              required: ["title", "owner", "dueDate", "rationale"],
-            },
-          },
-        },
-      ],
+      })),
     });
 
     const message = response.choices[0]?.message;
@@ -203,13 +169,16 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
       throw new Error("No assistant message returned from compatible model.");
     }
 
+    // 模型可能返回文本回答，也可能返回工具调用指令。先把模型输出都当成文本存下来，如果有工具调用指令，后续再解析。
     if (message.tool_calls?.length) {
+      // 将工具调用指令也存到对话里，后续会有专门的步骤来解析和执行工具调用指令。
       conversation.push({
         role: "assistant",
         content: message.content ?? "",
         tool_calls: message.tool_calls,
       });
 
+      // 解析大模型的工具调用指令，执行工具，并把结果也存到对话里。这个过程中会有多个步骤，每个工具调用和结果都对应一个步骤，清晰展示模型的决策过程。
       for (const call of message.tool_calls) {
         if (call.type !== "function") {
           throw new Error(`Unsupported tool call type: ${call.type}`);
@@ -222,6 +191,12 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
           detail: `参数：${call.function.arguments}`,
           turn: turn + 1,
           toolName: call.function.name,
+          reason: "模型判断当前上下文不足以直接回答，需要借助外部工具补充信息或先生成草案。",
+        });
+        toolCalls.push({
+          turn: turn + 1,
+          toolName: call.function.name,
+          arguments: call.function.arguments,
         });
 
         const result = await runTool(call.function.name, call.function.arguments);
@@ -232,6 +207,8 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
           detail: summarizeToolResult(result),
           turn: turn + 1,
           toolName: call.function.name,
+          reason: "工具结果不会直接跳给用户，而是先回填给模型，用于下一轮决策。",
+          turnEndReason: "这一轮还没有结束，因为模型还需要基于工具结果再判断一次。",
         });
         conversation.push({
           role: "tool",
@@ -243,6 +220,7 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
       continue;
     }
 
+    // 如果不再有工具调用指令了，说明模型已经判断当前信息足够，可以直接回答了。这个时候就解析它的最终回答，结束对话。
     if (!message.content) {
       throw new Error("Compatible model returned an empty final message.");
     }
@@ -257,6 +235,10 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
         ? "返回解释文本和一个仍需人工确认的草案。"
         : "当前不需要确认闸门，直接返回结果。",
       turn: turn + 1,
+      reason: "模型判断当前上下文已经足够，不再需要额外工具。",
+      turnEndReason: parsed.suggestedDraft
+        ? "本轮在返回草案后结束，后续是否执行取决于人工确认。"
+        : "本轮在返回最终结果后结束，因为任务已可直接交付。",
     });
 
     return {
@@ -268,6 +250,24 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
         draft: parsed.suggestedDraft,
         sources,
         steps,
+        debug: {
+          systemPrompt,
+          toolsSnapshot: LEARNING_TOOLS.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+          })),
+          toolCalls,
+          conversationSnapshot: conversation.map((entry) => ({
+            role: entry.role,
+            content:
+              "content" in entry
+                ? entry.content
+                : "tool_calls" in entry
+                  ? entry.tool_calls
+                  : null,
+          })),
+        },
       },
     };
   }

@@ -3,6 +3,7 @@ import { Agent, OpenAIProvider, Runner, setDefaultModelProvider, tool } from "@o
 import { z } from "zod/v3";
 
 import { DOCS, GLOSSARY } from "@/lib/agent/demo-data";
+import { LEARNING_TOOLS } from "@/lib/agent/tool-registry";
 import type { AgentReply, AgentStep, ChatMessage, TodoDraft } from "@/lib/agent/types";
 
 setDefaultModelProvider(
@@ -51,6 +52,19 @@ function buildTranscript(messages: ChatMessage[]) {
 }
 
 export async function runOpenAIAgent(messages: ChatMessage[]): Promise<AgentReply> {
+  const systemPrompt = `
+You are teaching the user how an agent works.
+You must return valid JSON that matches the output schema exactly.
+Your final answer must be JSON, not markdown.
+Use searchDocs when the user is asking for concepts, architecture, or learning guidance.
+Use lookupGlossary when the user asks about short terms like agent, loop, tool, or approval.
+Use createTodoDraft only when the user asks for a concrete action item or follow-up.
+If you create a draft, explain that execution is blocked until the user confirms.
+When you use searchDocs, return the matching document ids in sourceIds.
+When no draft is needed, set suggestedDraft to null.
+Keep the answer concise and educational.
+    `.trim();
+  const toolCalls: { turn: number; toolName: string; arguments: string }[] = [];
   const steps: AgentStep[] = [
     {
       id: generateId(),
@@ -58,15 +72,21 @@ export async function runOpenAIAgent(messages: ChatMessage[]): Promise<AgentRepl
       title: "整理模型输入",
       detail: "把对话历史转换成 OpenAI Agents runner 可消费的 transcript。",
       turn: 1,
+      reason: "模型必须先拿到任务上下文和可用工具，才能决定是否需要调用工具。",
     },
   ];
 
   const searchDocs = tool({
-    name: "searchDocs",
-    description: "Search the local learning notes and return the most relevant snippets.",
+    name: LEARNING_TOOLS[0].name,
+    description: LEARNING_TOOLS[0].description,
     parameters: searchSchema,
     execute: async (input) => {
       const { query } = searchSchema.parse(input);
+      toolCalls.push({
+        turn: 2,
+        toolName: "searchDocs",
+        arguments: JSON.stringify({ query }),
+      });
       steps.push({
         id: generateId(),
         kind: "tool-call",
@@ -74,6 +94,7 @@ export async function runOpenAIAgent(messages: ChatMessage[]): Promise<AgentRepl
         detail: `检索本地笔记，查询词为：“${query}”。`,
         turn: 2,
         toolName: "searchDocs",
+        reason: "模型判断仅靠当前对话不足以回答，需要先取回本地学习资料。",
       });
       const normalized = query.toLowerCase();
       const result = DOCS.filter((doc) => {
@@ -92,17 +113,24 @@ export async function runOpenAIAgent(messages: ChatMessage[]): Promise<AgentRepl
         detail: `searchDocs 返回了 ${result.length} 条匹配片段。`,
         turn: 2,
         toolName: "searchDocs",
+        reason: "这些片段会回到模型上下文中，帮助它决定是否继续调用工具或直接结束。",
+        turnEndReason: "这一轮不会立即结束，模型还要基于检索结果继续判断。",
       });
       return result;
     },
   });
 
   const lookupGlossary = tool({
-    name: "lookupGlossary",
-    description: "Look up a learning term in the local glossary.",
+    name: LEARNING_TOOLS[1].name,
+    description: LEARNING_TOOLS[1].description,
     parameters: glossarySchema,
     execute: async (input) => {
       const { term } = glossarySchema.parse(input);
+      toolCalls.push({
+        turn: 2,
+        toolName: "lookupGlossary",
+        arguments: JSON.stringify({ term }),
+      });
       steps.push({
         id: generateId(),
         kind: "tool-call",
@@ -110,6 +138,7 @@ export async function runOpenAIAgent(messages: ChatMessage[]): Promise<AgentRepl
         detail: `查询术语：“${term}”。`,
         turn: 2,
         toolName: "lookupGlossary",
+        reason: "模型识别到这是短术语解释问题，用术语表比泛化回答更稳定。",
       });
       const normalized = term.toLowerCase();
       const match = Object.entries(GLOSSARY).find(([key]) => normalized.includes(key));
@@ -124,18 +153,24 @@ export async function runOpenAIAgent(messages: ChatMessage[]): Promise<AgentRepl
         detail: result.explanation,
         turn: 2,
         toolName: "lookupGlossary",
+        reason: "术语解释会被回填给模型，模型再决定是否可以直接结束。",
+        turnEndReason: "这一轮不会立即结束，模型还要基于术语结果生成最终回答。",
       });
       return result;
     },
   });
 
   const createTodoDraft = tool({
-    name: "createTodoDraft",
-    description:
-      "Create a task draft when the user asks for a concrete follow-up. Never mark it as executed.",
+    name: LEARNING_TOOLS[2].name,
+    description: LEARNING_TOOLS[2].description,
     parameters: createDraftSchema,
     execute: async (input) => {
       const { title, owner, dueDate, rationale } = createDraftSchema.parse(input);
+      toolCalls.push({
+        turn: 3,
+        toolName: "createTodoDraft",
+        arguments: JSON.stringify({ title, owner, dueDate, rationale }),
+      });
       steps.push({
         id: generateId(),
         kind: "tool-call",
@@ -143,6 +178,7 @@ export async function runOpenAIAgent(messages: ChatMessage[]): Promise<AgentRepl
         detail: `为“${title}”生成草案，但不直接执行。`,
         turn: 3,
         toolName: "createTodoDraft",
+        reason: "模型判断这是一个需要后续动作的请求，但执行前必须先经过确认。",
       });
       const draft = {
         title,
@@ -158,6 +194,8 @@ export async function runOpenAIAgent(messages: ChatMessage[]): Promise<AgentRepl
         detail: `草案“${title}”已准备完成，并标记为需要人工确认。`,
         turn: 3,
         toolName: "createTodoDraft",
+        reason: "草案结果会回到模型，模型最后再向用户解释为什么需要确认。",
+        turnEndReason: "这一轮不会立即结束，因为模型还要生成面向用户的最终说明。",
       });
       return draft;
     },
@@ -166,18 +204,7 @@ export async function runOpenAIAgent(messages: ChatMessage[]): Promise<AgentRepl
   const agent = new Agent({
     name: "LearningStarterAgent",
     model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
-    instructions: `
-You are teaching the user how an agent works.
-You must return valid JSON that matches the output schema exactly.
-Your final answer must be JSON, not markdown.
-Use searchDocs when the user is asking for concepts, architecture, or learning guidance.
-Use lookupGlossary when the user asks about short terms like agent, loop, tool, or approval.
-Use createTodoDraft only when the user asks for a concrete action item or follow-up.
-If you create a draft, explain that execution is blocked until the user confirms.
-When you use searchDocs, return the matching document ids in sourceIds.
-When no draft is needed, set suggestedDraft to null.
-Keep the answer concise and educational.
-    `,
+    instructions: systemPrompt,
     tools: [searchDocs, lookupGlossary, createTodoDraft],
     outputType: outputSchema,
   });
@@ -193,6 +220,10 @@ Keep the answer concise and educational.
       ? "返回解释文本和待确认草案。"
       : "当前不需要确认步骤，直接返回解释文本。",
     turn: 4,
+    reason: "模型判断当前上下文已经足够，不再需要调用额外工具。",
+    turnEndReason: finalOutput.suggestedDraft
+      ? "本轮在返回草案后结束，后续是否执行由人工决定。"
+      : "本轮在返回最终结果后结束，因为任务已可直接交付。",
   });
 
   return {
@@ -204,6 +235,25 @@ Keep the answer concise and educational.
       draft: finalOutput.suggestedDraft as TodoDraft | null,
       sources,
       steps,
+      debug: {
+        systemPrompt,
+        toolsSnapshot: LEARNING_TOOLS.map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters,
+        })),
+        toolCalls,
+        conversationSnapshot: [
+          {
+            role: "system",
+            content: systemPrompt,
+          },
+          ...messages.map((message) => ({
+            role: message.role,
+            content: message.text,
+          })),
+        ],
+      },
     },
   };
 }

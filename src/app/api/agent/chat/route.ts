@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { runLearningAgent } from "@/lib/agent/server";
+import { runToolLoopDemo } from "@/lib/tool-loop/server";
 
 const messageSchema = z.object({
   id: z.string(),
@@ -16,7 +16,7 @@ const requestSchema = z.object({
 export async function POST(request: Request) {
   try {
     const body = requestSchema.parse(await request.json());
-    const reply = await runLearningAgent(body.messages);
+    const reply = await runToolLoopDemo(body.messages);
     return NextResponse.json(reply);
   } catch (error) {
     const message =

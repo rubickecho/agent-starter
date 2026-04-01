@@ -3,6 +3,7 @@
 import { generateId } from "ai";
 import { startTransition, useState } from "react";
 
+import { LEARNING_TOOLS } from "@/lib/agent/tool-registry";
 import type { AgentStep, ChatMessage, TodoDraft } from "@/lib/agent/types";
 
 const INITIAL_MESSAGES: ChatMessage[] = [
@@ -23,6 +24,21 @@ const SUGGESTIONS = [
 ];
 
 export function AgentStarter() {
+  return (
+    <AgentStarterShell
+      approveEndpoint="/api/learn/tool-loop/approve"
+      chatEndpoint="/api/learn/tool-loop/chat"
+    />
+  );
+}
+
+export function AgentStarterShell({
+  chatEndpoint,
+  approveEndpoint,
+}: {
+  chatEndpoint: string;
+  approveEndpoint: string;
+}) {
   const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
   const [input, setInput] = useState("");
   const [isSending, setIsSending] = useState(false);
@@ -52,7 +68,7 @@ export function AgentStarter() {
 
     // step2: 把用户输入的消息发给后端，后端会根据消息内容决定是返回一个简单回复，还是触发 agent 生成一个带草案的复杂回复。
     try {
-      const response = await fetch("/api/agent/chat", {
+      const response = await fetch(chatEndpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -85,7 +101,7 @@ export function AgentStarter() {
     setError(null);
 
     try {
-      const response = await fetch("/api/agent/approve", {
+      const response = await fetch(approveEndpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -109,6 +125,7 @@ export function AgentStarter() {
             title: "接收人工确认",
             detail: "用户明确点击确认，因此执行层现在被允许继续。",
             turn: 1,
+            reason: "在确认之前，草案只能停留在建议层，不能直接变成真实动作。",
           },
           {
             id: generateId(),
@@ -116,6 +133,8 @@ export function AgentStarter() {
             title: "执行已批准动作",
             detail: `通过审批接口创建“${payload.createdTask.title}”。`,
             turn: 2,
+            reason: "系统已经拿到人工批准，现在可以从建议层进入执行层。",
+            turnEndReason: "这一轮在动作完成后结束，因为审批链路已经闭合。",
           },
         ],
       };
@@ -177,6 +196,8 @@ export function AgentStarter() {
               <li>4. 确认按钮触发 `/api/agent/approve` 后，职责边界为什么更清楚。</li>
             </ul>
           </div>
+
+          <ToolRegistryPanel />
         </section>
 
         <section className="card-surface flex min-h-[720px] flex-col rounded-[2rem] p-4 sm:p-5">
@@ -233,6 +254,8 @@ export function AgentStarter() {
                 {message.steps && message.steps.length > 0 ? (
                   <LoopTrace steps={message.steps} />
                 ) : null}
+
+                {message.debug ? <MessageDebugger message={message} /> : null}
               </article>
             ))}
 
@@ -390,10 +413,112 @@ function LoopTrace({ steps }: { steps: AgentStep[] }) {
                 ) : null}
               </div>
               <p className="mt-2 text-sm leading-6 text-[var(--muted)]">{step.detail}</p>
+              {step.reason ? (
+                <p className="mt-2 rounded-[0.9rem] bg-[rgba(196,95,45,0.08)] px-3 py-2 text-xs leading-6 text-[var(--accent-strong)]">
+                  为什么这样做：{step.reason}
+                </p>
+              ) : null}
+              {step.turnEndReason ? (
+                <p className="mt-2 rounded-[0.9rem] bg-[rgba(32,95,74,0.08)] px-3 py-2 text-xs leading-6 text-[var(--success)]">
+                  为什么这一轮结束：{step.turnEndReason}
+                </p>
+              ) : null}
             </div>
           </div>
         ))}
       </div>
     </section>
+  );
+}
+
+function ToolRegistryPanel() {
+  return (
+    <section className="mt-8 rounded-[1.6rem] border border-[var(--border)] bg-[var(--panel-strong)] p-5">
+      <div className="flex items-center justify-between">
+        <p className="text-xs uppercase tracking-[0.28em] text-[var(--accent-strong)]">
+          工具注册面板
+        </p>
+        <p className="text-xs text-[var(--muted)]">{LEARNING_TOOLS.length} 个工具</p>
+      </div>
+      <p className="mt-3 text-sm leading-6 text-[var(--muted)]">
+        这里展示的是当前会暴露给模型的工具定义。模型能看见这些名称、用途、描述和参数 schema，
+        但真正执行工具的代码仍然在服务端。
+      </p>
+      <div className="mt-4 max-h-[38rem] space-y-4 overflow-y-auto pr-1">
+        {LEARNING_TOOLS.map((tool) => (
+          <article
+            key={tool.name}
+            className="rounded-[1.25rem] border border-[var(--border)] bg-white/60 p-4"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="display-face text-2xl">{tool.name}</h3>
+              <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[10px] uppercase tracking-[0.18em] text-[var(--muted)]">
+                function tool
+              </span>
+            </div>
+            <p className="mt-2 text-sm leading-6 text-[var(--ink)]">{tool.purpose}</p>
+            <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
+              模型描述：{tool.description}
+            </p>
+            <p className="mt-2 rounded-[0.9rem] bg-[rgba(196,95,45,0.08)] px-3 py-2 text-xs leading-6 text-[var(--accent-strong)]">
+              什么时候用：{tool.whenToUse}
+            </p>
+            <div className="mt-3 rounded-[1rem] border border-[var(--border)] bg-[rgba(255,255,255,0.72)] p-3">
+              <p className="text-xs uppercase tracking-[0.22em] text-[var(--muted)]">
+                参数 Schema
+              </p>
+              <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words text-xs leading-6 text-[var(--ink)]">
+{JSON.stringify(tool.parameters, null, 2)}
+              </pre>
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function MessageDebugger({ message }: { message: ChatMessage }) {
+  if (!message.debug) {
+    return null;
+  }
+
+  return (
+    <details className="mt-5 rounded-[1.35rem] border border-[var(--border)] bg-[rgba(31,27,22,0.04)] p-4">
+      <summary className="cursor-pointer list-none text-xs uppercase tracking-[0.26em] text-[var(--accent-strong)]">
+        消息级调试抽屉
+      </summary>
+      <div className="mt-4 space-y-4">
+        <div className="rounded-[1rem] border border-[var(--border)] bg-white/70 p-3">
+          <p className="text-xs uppercase tracking-[0.22em] text-[var(--muted)]">System Prompt</p>
+          <pre className="mt-2 whitespace-pre-wrap break-words text-xs leading-6 text-[var(--ink)]">
+{message.debug.systemPrompt}
+          </pre>
+        </div>
+
+        <div className="rounded-[1rem] border border-[var(--border)] bg-white/70 p-3">
+          <p className="text-xs uppercase tracking-[0.22em] text-[var(--muted)]">Tools Snapshot</p>
+          <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words text-xs leading-6 text-[var(--ink)]">
+{JSON.stringify(message.debug.toolsSnapshot, null, 2)}
+          </pre>
+        </div>
+
+        <div className="rounded-[1rem] border border-[var(--border)] bg-white/70 p-3">
+          <p className="text-xs uppercase tracking-[0.22em] text-[var(--muted)]">Raw Tool Calls</p>
+          <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words text-xs leading-6 text-[var(--ink)]">
+{JSON.stringify(message.debug.toolCalls, null, 2)}
+          </pre>
+        </div>
+
+        <div className="rounded-[1rem] border border-[var(--border)] bg-white/70 p-3">
+          <p className="text-xs uppercase tracking-[0.22em] text-[var(--muted)]">
+            Conversation Snapshot
+          </p>
+          <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words text-xs leading-6 text-[var(--ink)]">
+{JSON.stringify(message.debug.conversationSnapshot, null, 2)}
+          </pre>
+        </div>
+      </div>
+    </details>
   );
 }

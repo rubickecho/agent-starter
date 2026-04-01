@@ -13,6 +13,28 @@ export type AgentStep = {
   detail: string;
   turn: number;
   toolName?: string;
+  reason?: string;
+  turnEndReason?: string;
+};
+
+export type AgentDebugToolCall = {
+  turn: number;
+  toolName: string;
+  arguments: string;
+};
+
+export type AgentDebugPayload = {
+  systemPrompt: string;
+  toolsSnapshot: {
+    name: string;
+    description: string;
+    parameters: unknown;
+  }[];
+  toolCalls: AgentDebugToolCall[];
+  conversationSnapshot: {
+    role: string;
+    content: unknown;
+  }[];
 };
 
 export type KnowledgeSnippet = {
@@ -42,6 +64,7 @@ export type ChatMessage = {
   draft?: TodoDraft | null;
   sources?: KnowledgeSnippet[];
   steps?: AgentStep[];
+  debug?: AgentDebugPayload;
 };
 
 export type AgentReply = {
