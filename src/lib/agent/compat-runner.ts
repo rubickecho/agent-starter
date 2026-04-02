@@ -170,6 +170,8 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
     }
 
     // 模型可能返回文本回答，也可能返回工具调用指令。先把模型输出都当成文本存下来，如果有工具调用指令，后续再解析。
+    // 如果有 tool_calls 字段，说明模型这轮的输出是工具调用指令，说明这一轮还没有结束，后续还需要基于工具结果继续决策。
+    // 如果没有 tool_calls 字段，说明模型这轮的输出是最终回答了，这一轮就结束了。
     if (message.tool_calls?.length) {
       // 将工具调用指令也存到对话里，后续会有专门的步骤来解析和执行工具调用指令。
       conversation.push({
@@ -217,6 +219,7 @@ export async function runCompatAgent(messages: ChatMessage[]): Promise<AgentRepl
         });
       }
 
+      // 这一轮还没有结束，因为模型还需要基于工具结果再判断一次。继续下一轮循环，让模型决定是继续调用工具，还是直接回答。
       continue;
     }
 

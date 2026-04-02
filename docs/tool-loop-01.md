@@ -6,6 +6,10 @@
 
 这是我当前阶段最重要的一条理解。只要这条不跑偏，后面再学 memory、workflow、multi-agent 时就不容易陷入“概念很多，但系统感很弱”的状态。
 
+## 相关文档
+
+- [OpenAI Agent SDK 排查记录](./openai-agent-sdk-debugging.md)
+
 ## 1. 我现在怎么理解 agent
 
 可以把 agent 看成一个新人。

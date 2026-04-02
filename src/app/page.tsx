@@ -32,7 +32,23 @@ export default function Page() {
               </a>
             </article>
 
-            <article className="rounded-[1.5rem] border border-dashed border-[var(--border)] bg-[rgba(255,255,255,0.45)] p-5">
+            <article className="rounded-[1.5rem] border border-[var(--border)] bg-[var(--panel-strong)] p-5">
+              <p className="text-xs uppercase tracking-[0.26em] text-[var(--accent-strong)]">
+                Demo 02
+              </p>
+              <h2 className="display-face mt-2 text-3xl">Coding Agent</h2>
+              <p className="mt-3 text-sm leading-6 text-[var(--muted)]">
+                用 OpenAI Agents SDK 跑一个最小 coding agent，直接观察 bash、read_file、write_file、edit_file 的多工具分发。
+              </p>
+              <a
+                href="/learn/coding-agent"
+                className="mt-5 inline-flex rounded-full bg-[var(--accent-strong)] px-5 py-2 text-sm text-white transition hover:bg-[var(--accent)]"
+              >
+                进入 Coding Demo
+              </a>
+            </article>
+
+            <article className="rounded-[1.5rem] border border-dashed border-[var(--border)] bg-[rgba(255,255,255,0.45)] p-5 md:col-span-2">
               <p className="text-xs uppercase tracking-[0.26em] text-[var(--accent-strong)]">
                 Notes 01
               </p>
